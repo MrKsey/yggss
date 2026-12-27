@@ -3,6 +3,7 @@ package yggss
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gologme/log"
+	"github.com/quic-go/quic-go"
 	"github.com/yggdrasil-network/yggdrasil-go/src/config"
 	"github.com/yggdrasil-network/yggdrasil-go/src/core"
 )
@@ -24,9 +26,10 @@ import (
 //     node keys (the yggdrasil session provides e2e encryption keyed to
 //     the ed25519 node identities).
 type Node struct {
-	cfg  *config.NodeConfig
-	core *core.Core
-	log  *log.Logger
+	cfg      *config.NodeConfig
+	core     *core.Core
+	log      *log.Logger
+	resetKey quic.StatelessResetKey
 }
 
 // NewNode creates a yggdrasil node. If keyHex is empty, an ephemeral key is
@@ -68,7 +71,18 @@ func NewNode(keyHex, password string, logger *log.Logger) (*Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to start yggdrasil node: %w", err)
 	}
-	return &Node{cfg: cfg, core: c, log: logger}, nil
+
+	// QUIC stateless reset key derived from the node identity: it is stable
+	// across restarts of the same node key, so a restarted peer can reset
+	// QUIC connections left over from the previous instance right away
+	// instead of letting them linger until the idle timeout.
+	seed := sha256.Sum256(append([]byte("yggss quic stateless reset "), priv.Seed()...))
+	return &Node{
+		cfg:      cfg,
+		core:     c,
+		log:      logger,
+		resetKey: quic.StatelessResetKey(seed),
+	}, nil
 }
 
 // AddPeer registers a persistent peering, e.g. "tls://a.b.c.d:e".
@@ -178,6 +192,17 @@ func (n *Node) Address() net.IP { return n.core.Address() }
 // Certificate returns the node self-signed TLS certificate (used for the
 // QUIC handshake and client authentication).
 func (n *Node) Certificate() *tls.Certificate { return n.cfg.Certificate }
+
+// ResetKey returns the QUIC stateless reset key of the node. It is derived
+// from the node private key and therefore stable across restarts of the same
+// identity: a restarted peer answers packets of an unknown connection with a
+// stateless reset, which the remote side recognises and closes the stale
+// connection at once (instead of waiting for the QUIC idle timeout).
+func (n *Node) ResetKey() *quic.StatelessResetKey { return &n.resetKey }
+
+// SetPeersCallback registers a callback invoked with the number of
+// established peerings whenever it changes.
+func (n *Node) SetPeersCallback(cb func(int)) { n.core.SetPeersCallback(cb) }
 
 // Stop shuts the node down.
 func (n *Node) Stop() { n.core.Stop() }

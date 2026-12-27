@@ -127,7 +127,7 @@ func startDirectListener(node *Node, bind string, allowed map[string]struct{},
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to listen on udp %d: %w", port, err)
 	}
-	tr := &quic.Transport{Conn: conn}
+	tr := &quic.Transport{Conn: conn, StatelessResetKey: node.ResetKey()}
 	// Chrome-like parameters on the server side too (the server's transport
 	// parameters are visible in its handshake response).
 	ql, err := tr.Listen(directServerTLS(node, allowed), chromeTransportParams())
@@ -249,7 +249,7 @@ func directDialTransport(node *Node, serverKey ed25519.PublicKey, serverAddr str
 	if err != nil {
 		return nil, nil, err
 	}
-	tr := &quic.Transport{Conn: udpConn}
+	tr := &quic.Transport{Conn: udpConn, StatelessResetKey: node.ResetKey()}
 	tlsCfg := &tls.Config{
 		InsecureSkipVerify: true, // identity is pinned manually below
 		NextProtos:         []string{alpn},

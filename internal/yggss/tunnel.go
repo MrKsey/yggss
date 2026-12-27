@@ -177,7 +177,7 @@ type server struct {
 
 // Run starts the QUIC listener on top of the yggdrasil node and blocks.
 func (s *server) Run() error {
-	tr := &quic.Transport{Conn: s.node.PacketConn()}
+	tr := &quic.Transport{Conn: s.node.PacketConn(), StatelessResetKey: s.node.ResetKey()}
 	ql, err := tr.Listen(s.tlsConfig(), quicConfig())
 	if err != nil {
 		return fmt.Errorf("failed to start QUIC listener: %w", err)
@@ -341,11 +341,23 @@ func (c *client) meshActive() bool {
 
 // Run starts the local TCP listener for ss-local and blocks.
 func (c *client) Run() (net.Listener, error) {
-	c.tr = &quic.Transport{Conn: c.node.PacketConn()}
+	c.tr = &quic.Transport{Conn: c.node.PacketConn(), StatelessResetKey: c.node.ResetKey()}
 	ln, err := net.Listen("tcp", c.bind)
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen on %s: %w", c.bind, err)
 	}
+	// The cached mesh QUIC connection must not outlive the yggdrasil peering
+	// it runs over: yggdrasil sessions (like UDP) have no FIN, so a
+	// connection cached before the peering dropped still looks alive locally
+	// and streams opened on it would hang until the QUIC idle timeout (2
+	// minutes) - e.g. after the server restarted. Drop it as soon as the
+	// last peering goes away; the next stream dials a fresh connection once
+	// a peering is back.
+	c.node.SetPeersCallback(func(count int) {
+		if count == 0 {
+			go c.dropMeshConn()
+		}
+	})
 	// The tunnel starts active so the startup probe runs as designed (the
 	// "Alt-Svc hint" fires ~2s after start even before the first user
 	// stream arrives).
@@ -353,6 +365,18 @@ func (c *client) Run() (net.Listener, error) {
 	c.log.Infoln("listening on", c.bind)
 	go c.acceptLoop(ln)
 	return ln, nil
+}
+
+// dropMeshConn closes and forgets the cached mesh QUIC connection, if any.
+// New streams will dial a fresh connection.
+func (c *client) dropMeshConn() {
+	c.mu.Lock()
+	qconn := c.qconn
+	c.qconn = nil
+	c.mu.Unlock()
+	if qconn != nil {
+		_ = qconn.CloseWithError(0, "reset")
+	}
 }
 
 func (c *client) acceptLoop(ln net.Listener) {
