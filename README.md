@@ -84,7 +84,7 @@ define the plugin's role, so a running instance can be identified from the
 log alone:
 
 ```
-yggss v1.2.2
+yggss v1.2.3
 bind: [::1]:40729
 destination: [2001:db8::1]:443
 scheme: tls

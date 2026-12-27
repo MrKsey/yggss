@@ -208,6 +208,12 @@ func TestEndToEndDirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cliNode.Stop()
+	if err := cliNode.AddPeer("tcp://" + srvListener.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, func() bool {
+		return cliNode.ConnectedPeerCount() == 1 && srvNode.ConnectedPeerCount() == 1
+	})
 
 	cli := &client{
 		node:      cliNode,

@@ -86,7 +86,7 @@ tunnel path: h2 (h3 failed, probing) - active: mesh
 роль плагина — работающий экземпляр можно опознать по одному логу:
 
 ```
-yggss v1.2.2
+yggss v1.2.3
 bind: [::1]:40729
 destination: [2001:db8::1]:443
 scheme: tls

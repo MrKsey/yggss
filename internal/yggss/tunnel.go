@@ -121,7 +121,9 @@ const pipeBufSize = 256 * 1024
 
 // pipe copies data between two endpoints in both directions until one of
 // them reaches EOF or fails, then closes both. Traffic is counted when a
-// non-nil counter is supplied.
+// non-nil counter is supplied: a is the tunnel side and b is the local
+// side, so bytes read from b (local -> tunnel) are tx and bytes read from
+// a (tunnel -> local) are rx.
 //
 // As soon as ONE direction finishes (EOF or error), both endpoints are
 // closed: waiting for the second direction would keep the user connection
@@ -130,13 +132,17 @@ const pipeBufSize = 256 * 1024
 // the application's own timeout instead of failing immediately.
 func pipe(a, b io.ReadWriteCloser, rx, tx *tunnelCounters) {
 	done := make(chan struct{}, 2)
-	copyCount := func(dst io.Writer, src io.Reader, cnt *tunnelCounters) {
+	copyCount := func(dst io.Writer, src io.Reader, cnt *tunnelCounters, inbound bool) {
 		buf := make([]byte, pipeBufSize)
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {
 				if cnt != nil {
-					cnt.addTx(n)
+					if inbound {
+						cnt.addRx(n)
+					} else {
+						cnt.addTx(n)
+					}
 				}
 				if _, werr := dst.Write(buf[:n]); werr != nil {
 					break
@@ -148,8 +154,10 @@ func pipe(a, b io.ReadWriteCloser, rx, tx *tunnelCounters) {
 		}
 		done <- struct{}{}
 	}
-	go copyCount(a, b, rx)
-	go copyCount(b, a, tx)
+	// b (local) -> a (tunnel): traffic to the peer, counted as tx.
+	go copyCount(a, b, tx, false)
+	// a (tunnel) -> b (local): traffic from the peer, counted as rx.
+	go copyCount(b, a, rx, true)
 	<-done
 	_ = a.Close()
 	_ = b.Close()
@@ -328,7 +336,7 @@ func (c *client) meshActive() bool {
 	// The mesh QUIC connection is dialled lazily; the yggdrasil node is up
 	// from startup, so the h2 channel is always available as long as the
 	// process runs and the node has at least one peering.
-	return c.node.ConnectedPeerCount() > 0
+	return c.node != nil && c.node.ConnectedPeerCount() > 0
 }
 
 // Run starts the local TCP listener for ss-local and blocks.
@@ -378,8 +386,12 @@ func (c *client) handle(conn net.Conn) {
 // channel without any timeout. When h3 is not verified, streams go straight
 // to mesh - the background prober does the discovery.
 func (c *client) openStream() (*quic.Stream, error) {
-	// Direct mode: use the fast path only while it is verified.
-	if c.direct != nil && c.direct.IsVerified() {
+	// Direct mode: use the fast path only while it is verified AND the
+	// mesh peering is alive. The h3 path never exists on its own (the h2
+	// link must stay alongside it), and a verified direct connection whose
+	// peering is gone is a black hole: UDP has no FIN, so streams would
+	// hang until the QUIC idle timeout instead of failing fast.
+	if c.direct != nil && c.direct.IsVerified() && c.meshActive() {
 		stream, err := c.direct.openStream()
 		if err == nil {
 			return stream, nil

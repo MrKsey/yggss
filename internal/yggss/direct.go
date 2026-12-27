@@ -663,6 +663,15 @@ func (d *directClient) startProber(client *client) {
 			// TLS link (h2 phase) must be alive for the h3 check to look
 			// like a browser upgrade race.
 			if !client.meshActive() {
+				// Without a live mesh peering the h3 path must not exist
+				// on its own: a verified direct QUIC connection would look
+				// alive locally (UDP has no FIN) while the server is gone,
+				// so streams would hang until the QUIC idle timeout. Drop
+				// it and clear the cache so new streams fail fast; probing
+				// resumes as soon as a peering is up again.
+				if d.IsVerified() || d.connAlive() {
+					d.dropAndFail("no yggdrasil peering is up")
+				}
 				continue
 			}
 			// Skip probes while the tunnel is idle: a browser would not
